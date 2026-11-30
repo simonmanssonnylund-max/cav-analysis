@@ -38,3 +38,46 @@ ematrix.msm(
   ),
   ci = "none"
 )
+
+# Try to move the initial values around
+E_init <- ematrix.msm(
+  fit_adj,
+  covariates = list(
+    prior_pci = 0,
+    pci_logtime = 0
+  ),
+  ci = "none"
+)
+
+# Move the two problematic probabilities
+# away from the boundary
+
+E_init[1, 2] <- 0.02
+E_init[3, 2] <- 0.02
+
+# Restore row sums of 1
+diag(E_init) <- 0
+diag(E_init) <- 1 - rowSums(E_init)
+
+fit_adj_alt <- update(
+  fit_adj,
+  ematrix = E_init,
+  control = list(
+    trace = 1,
+    REPORT = 1,
+    maxit = 2000,
+    reltol = 1e-12
+  ),
+  hessian = TRUE
+)
+
+# Now compare
+fit_adj$minus2loglik
+fit_adj_alt$minus2loglik
+
+fit_adj_alt$foundse
+
+eigen(
+  fit_adj_alt$paramdata$opt$hessian,
+  symmetric = TRUE
+)$values
