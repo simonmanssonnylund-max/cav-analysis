@@ -1,0 +1,40 @@
+pd <- fit_adj$paramdata
+
+H <- pd$opt$hessian
+ev <- eigen(H, symmetric = TRUE)
+
+stopifnot(nrow(H) == length(pd$optpars))
+
+eig_diag <- data.frame(
+  opt_index = seq_along(pd$optpars),
+  param_index = pd$optpars,
+  parameter = pd$plabs[pd$optpars],
+  estimate = as.numeric(pd$opt$par),
+  v_negative = ev$vectors[, 19],
+  v_nearzero = ev$vectors[, 18]
+)
+
+# Direction with negative curvature
+eig_diag %>%
+  arrange(desc(abs(v_negative))) %>%
+  print(row.names = FALSE)
+
+# Direction with nearly zero curvature
+eig_diag %>%
+  arrange(desc(abs(v_nearzero))) %>%
+  print(row.names = FALSE)
+
+# Also examine the gradient
+pd$deriv
+
+max(abs(pd$deriv))
+
+# And the estimated misclassification matrix
+ematrix.msm(
+  fit_adj,
+  covariates = list(
+    prior_pci = 0,
+    pci_logtime = 0
+  ),
+  ci = "none"
+)
