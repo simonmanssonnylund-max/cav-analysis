@@ -81,3 +81,55 @@ eigen(
   fit_adj_alt$paramdata$opt$hessian,
   symmetric = TRUE
 )$values
+
+
+
+
+
+
+
+
+
+
+
+pd <- fit_adj_alt$paramdata
+
+H <- pd$opt$hessian
+ev <- eigen(H, symmetric = TRUE)
+
+k <- nrow(H)
+
+eig_diag <- data.frame(
+  opt_index = seq_along(pd$optpars),
+  param_index = pd$optpars,
+  parameter = pd$plabs[pd$optpars],
+  estimate = as.numeric(pd$opt$par),
+  v_smallest = ev$vectors[, k],
+  v_second_smallest = ev$vectors[, k - 1]
+)
+
+eig_diag %>%
+  arrange(desc(abs(v_smallest))) %>%
+  print(row.names = FALSE)
+
+eig_diag %>%
+  arrange(desc(abs(v_second_smallest))) %>%
+  print(row.names = FALSE)
+
+
+fit_adj_alt
+
+ematrix.msm(
+  fit_adj_alt,
+  covariates = list(
+    prior_pci = 0,
+    pci_logtime = 0
+  ),
+  ci = "none"
+)
+
+qmatrix.msm(
+  fit_adj_alt,
+  covariates = "mean",
+  ci = "none"
+)
