@@ -45,6 +45,15 @@ grey_strips <- theme(
   )
 )
 
+# Give the full-width panels identical x-axis padding so that the first
+# and last table entries fit within the panel without shifting alignment.
+# The displayed tick marks remain at integer years.
+gof_full_x <- scale_x_continuous(
+  breaks = 0:max_years,
+  limits = c(0, max_years),
+  expand = expansion(add = 0.25)
+)
+
 # Convert the two ascertainment titles into facet strips.
 # Work on copies of the existing plots, keeping their data, layers,
 # scales, axis labels, and other styling unchanged.
@@ -55,13 +64,15 @@ p_recency_grey$data$panel_title <- paste0(
 )
 p_recency_grey <- p_recency_grey +
   facet_wrap(~ panel_title) +
+  gof_full_x +
   labs(title = NULL, subtitle = NULL)
 
 p_unassessed_grey <- p_unassessed
 p_unassessed_grey$data$panel_title <- "Absence of CAV ascertainment"
 p_unassessed_grey <- p_unassessed_grey +
   facet_wrap(~ panel_title) +
-  labs(title = NULL, subtitle = NULL)
+  gof_full_x +
+  labs(title = NULL, subtitle = NULL, x = NULL)
 
 # 18. Number of patients contributing and final figure -----------------
 # Use the existing prevalence output. The first denominator includes
@@ -118,7 +129,9 @@ gof_denominator_long$panel_title <- "Number of patients contributing to estimate
 
 # Plot the table on the same x scale as the full-width ascertainment
 # panels. patchwork aligns the plot panels, and hence the yearly counts.
-# Use axis labels rather than text outside the panel for the row names.
+# Short row labels avoid widening the shared left-hand plot margin.
+# All = denominator of prevalence; Alive = denominator of ascertainment
+# (alive, re-HTx-free and still under observation).
 p_denominators <- ggplot(
   gof_denominator_long,
   aes(x = years, y = row, label = n)
@@ -126,24 +139,24 @@ p_denominators <- ggplot(
   geom_hline(yintercept = 1.5, colour = "#E8E8E8", linewidth = 0.35) +
   geom_text(family = "Aptos", colour = "#333333", size = 3.2) +
   facet_wrap(~ panel_title) +
-  common_x +
+  gof_full_x +
   scale_y_continuous(
     breaks = c(1, 2),
-    labels = c("Alive and observed", "Under observation"),
+    labels = c("Alive", "All"),
     limits = c(0.5, 2.5),
     expand = expansion(mult = 0)
   ) +
-  coord_cartesian(clip = "off") +
+  coord_cartesian(clip = "on") +
   labs(x = "Years since HTx", y = NULL) +
   theme_common +
   theme(
     panel.grid.major.y = element_blank(),
     axis.text.y = element_text(
       family = "Aptos", colour = "#333333",
-      margin = margin(r = 12)
+      margin = margin(r = 4)
     ),
     axis.ticks.y = element_blank(),
-    plot.margin = margin(6, 12, 6, 8)
+    plot.margin = margin(6, 8, 6, 8)
   )
 
 # Preserve the relative heights of the original six panels and add
