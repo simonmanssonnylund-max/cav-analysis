@@ -101,8 +101,13 @@ stopifnot(length(covlabs) > 0L,
 ci0 <- setNames(lapply(covlabs, function(nm) {
   a <- as.numeric(fit0$Qmatrices[[nm]][Qpos])
   stopifnot(length(a) == 5L, all(is.finite(a)))
-  a
+  # With transition-specific formulae, msm requires a SHORT vector
+  # containing only the transitions on which this coefficient occurs.
+  # post_cutBefore is present exclusively on 1->4 (second Qpos entry).
+  if (nm == "post_cutBefore") a[2L] else a
 }), covlabs)
+stopifnot("post_cutBefore" %in% names(ci0),
+          length(ci0[["post_cutBefore"]]) == 1L)
 npar0 <- length(fit0$paramdata$optpars)
 dev0 <- fit0$minus2loglik
 stopifnot(is.finite(dev0))
@@ -180,7 +185,7 @@ augment <- function(tau) {
 
 cov1 <- cov0
 cov1[["1-2"]] <- update(cov0[["1-2"]], ~ . + progress_late)
-ci1 <- c(ci0, list(progress_late = rep(0, 5)))
+ci1 <- c(ci0, list(progress_late = 0))
 
 # 4. Model fitting -----------------------------------------------------
 fit_m1 <- function(d, fixed = FALSE, start = ci1, qstart = Q0) {
