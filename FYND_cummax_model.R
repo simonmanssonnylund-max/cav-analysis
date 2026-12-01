@@ -179,6 +179,128 @@ diag(Q_cummax) <- -rowSums(Q_cummax)
 print(Q_cummax)
 
 # ---------------------------------------------------------------------
+# 4.5. Observed transition table: cumulative maximum FYND
+# ---------------------------------------------------------------------
+# Analogous to the original observed-transition table: count consecutive
+# retained observations (including baseline and exact death/Re-HTx).
+# Remove unknown living states and artificial covariate-update rows
+# BEFORE constructing pairs. Retain the full analysis population.
+# These are observed changes, not instantaneous transition intensities.
+# In particular, observed 1->3 pairs remain possible even when q13 = 0.
+
+cummax_table_data <- msm_dat_cummax %>%
+  filter(state %in% 1:4)
+
+if ("artificial" %in% names(cummax_table_data)) {
+  # Baseline and terminal death are genuine endpoints for this table,
+  # even if they were constructed separately during data preparation.
+  is_assessment <- cummax_table_data$years > 0 &
+    cummax_table_data$state %in% 1:3
+  stopifnot(!anyNA(cummax_table_data$artificial[is_assessment]))
+  cummax_table_data <- cummax_table_data %>%
+    filter(years == 0 | state == 4 | !as.logical(artificial))
+} else {
+  warning("No artificial flag found: treating post-baseline states 1:3 as conclusive assessments.")
+}
+
+# Construct pairs after filtering, preserving the original state as a
+# comparator on exactly the same observations.
+cummax_observed_pairs <- cummax_table_data %>%
+  arrange(lopnr, years) %>%
+  group_by(lopnr) %>%
+  mutate(
+    from_original = lag(state),
+    to_original = state,
+    from = lag(statemax),
+    to = statemax
+  ) %>%
+  ungroup() %>%
+  filter(!is.na(from))
+
+# Rows = preceding observation; columns = subsequent observation.
+cummax_state_labels <- c("FYND = 1", "FYND = 2", "FYND >= 3", "Death/Re-HTx")
+
+make_observed_counts <- function(from, to) {
+  table(
+    factor(from, levels = 1:4, labels = cummax_state_labels),
+    factor(to, levels = 1:4, labels = cummax_state_labels)
+  )
+}
+
+cummax_transition_counts <- with(cummax_observed_pairs,
+  make_observed_counts(from, to))
+original_transition_counts <- with(cummax_observed_pairs,
+  make_observed_counts(from_original, to_original))
+
+# Include unchanged living pairs in the denominator, but exclude death.
+# This is the denominator used for the original downward-transition percentage.
+make_transition_summary <- function(counts, from, to, ids) {
+  living <- from %in% 1:3 & to %in% 1:3
+  downward <- living & to < from
+  data.frame(
+    n_pairs = sum(counts),
+    n_living_pairs = sum(living),
+    n_downward = sum(downward),
+    pct_downward = if (any(living)) 100 * sum(downward) / sum(living) else NA_real_,
+    n_patients_downward = dplyr::n_distinct(ids[downward])
+  )
+}
+
+cummax_transition_summary <- with(cummax_observed_pairs,
+  make_transition_summary(cummax_transition_counts, from, to, lopnr))
+original_transition_summary <- with(cummax_observed_pairs,
+  make_transition_summary(original_transition_counts,
+                          from_original, to_original, lopnr))
+
+# The transformation cannot introduce reversals or change the number
+# of observation pairs or transitions ending in death.
+stopifnot(
+  cummax_transition_summary$n_downward == 0L,
+  sum(cummax_transition_counts) == sum(original_transition_counts),
+  sum(cummax_transition_counts[, 4]) == sum(original_transition_counts[, 4])
+)
+
+# Format the table with margins and summary rows, as in the original Excel
+# table. Counts and numeric summary statistics are also available above.
+make_transition_table <- function(counts, summary) {
+  counts_margin <- addmargins(counts)
+  dimnames(counts_margin)[[1]][5] <- "Total"
+  dimnames(counts_margin)[[2]][5] <- "Total"
+  out <- data.frame(
+    "From / To" = rownames(counts_margin),
+    as.data.frame.matrix(counts_margin),
+    check.names = FALSE,
+    row.names = NULL
+  )
+  # Summary rows require a text column to show count and percentage.
+  out$Total <- as.character(out$Total)
+  extra <- out[rep(NA_integer_, 2), , drop = FALSE]
+  extra[["From / To"]] <- c("Downward transitions", "Patients with downward transitions")
+  extra$Total <- c(
+    sprintf("%d (%.1f%%)", summary$n_downward, summary$pct_downward),
+    as.character(summary$n_patients_downward)
+  )
+  rownames(extra) <- NULL
+  dplyr::bind_rows(out, extra)
+}
+
+cummax_transition_table <- make_transition_table(
+  cummax_transition_counts, cummax_transition_summary)
+original_transition_table <- make_transition_table(
+  original_transition_counts, original_transition_summary)
+
+print(original_transition_table, row.names = FALSE)
+print(cummax_transition_table, row.names = FALSE)
+
+# Optional local Excel export; run these lines on the data server only.
+# Do NOT commit the resulting workbook to the public repository.
+# openxlsx::write.xlsx(
+#   list(Original = original_transition_table, Cummax = cummax_transition_table),
+#   file = "FYND_observed_transitions_cummax.xlsx",
+#   overwrite = TRUE
+# )
+
+# ---------------------------------------------------------------------
 # 5. Fit the cumulative maximum multi-state model
 # ---------------------------------------------------------------------
 # No ematrix, obstrue, misccovariates, miscconstraint or fixedpars.
