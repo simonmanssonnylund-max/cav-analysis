@@ -3,6 +3,7 @@
 # Uses the existing pooled fit_cummax (no refitting).
 # No misclassification matrix. Local corrections to msm 1.8.2 only
 # for deterministic covariate histories and administrative follow-up.
+# Empirical prevalences use LOCF for unknown living states (99), not Viterbi.
 # Run after FYND_cummax_model.R. Does not refit the model.
 # Outputs remain on the data server; do not commit clinical results.
 # Required objects: fit_cummax, msm_dat_cummax, cens_time
@@ -185,7 +186,7 @@ expected_fixed <- patch_statement(
   new = quote(covs <- hist_i[, attr(x$data$mf, "covnames"), drop = FALSE])
 )
 
-# 7. Correct absorbing-state carry-forward in observed.msm() ------------
+# 7. Administrative censoring and LOCF in observed.msm() ----------------
 # Prevent death/re-HTx from being carried beyond potential observation time.
 # The original function otherwise retains the absorbing state at every
 # subsequent grid point after checking censtime at only the first one.
@@ -195,6 +196,47 @@ observed_fixed <- patch_statement(
   new = quote(states.expand[i, j:(length(times))] <-
                 ifelse(times[j:length(times)] <= censtime[i],
                        state.i[length(time.i)], NA))
+)
+
+# Replace the Viterbi branch for this non-hidden, monotone model only.
+# Keep every fitted observation time (including artificial age/cutoff
+# updates and the final follow-up row). Only state 99 is filled using
+# the most recent known cumulative maximum, starting at FYND = 1.
+# Death/Re-HTx and all conclusive states remain unchanged.
+# This is a descriptive documented-history curve, not an unbiased
+# estimate of unobserved progression between examinations.
+# msm's expected prevalences use the same initial state distribution
+# and time-specific risk counts, which are unaffected by this change.
+observed_fixed <- patch_statement(
+  observed_fixed,
+  old = quote(state <- viterbi.msm(x)$fitted),
+  new = quote({
+    state_raw <- x$data$mf[["(state)"]]
+    subject_id <- x$data$mf[["(subject)"]]
+    observation_time <- x$data$mf[["(time)"]]
+    if (is.factor(state_raw)) state_raw <- as.character(state_raw)
+    state_raw <- as.numeric(state_raw)
+
+    stopifnot(
+      !x$emodel$misc, is.null(x$pci),
+      !anyNA(subject_id), !anyNA(observation_time),
+      all(state_raw %in% c(1:4, 99)),
+      all(state_raw[!duplicated(subject_id)] == 1),
+      all(observation_time[!duplicated(subject_id)] == 0),
+      all(vapply(split(observation_time, subject_id),
+                 function(t) !is.unsorted(t), logical(1)))
+    )
+
+    state <- stats::ave(
+      state_raw, subject_id,
+      FUN = function(s) cummax(ifelse(s == 99, 0, s))
+    )
+    stopifnot(
+      all(state %in% 1:4),
+      all(state[state_raw != 99] == state_raw[state_raw != 99]),
+      all(state[state_raw == 99] %in% 1:3)
+    )
+  })
 )
 
 # 8. Link local functions and check patched history construction --------
@@ -222,15 +264,19 @@ stopifnot(all(as.character(h_check$post_cut[h_check$time >= cut_time]) == "After
           all(as.character(h_check$post_cut[h_check$time < cut_time]) == "Before"),
           all(1:max_years %in% h_check$time))
 
-# 9. Original prevalence.msm() with local patches -----------------------
-message("Calculating observed and modelled cumulative maximum prevalences...")
-# Censored states (99) are imputed by msm's Viterbi algorithm, so the
-# observed curve is an estimated occupancy, not a fully observed trajectory.
+# 9. prevalence.msm() with LOCF and local corrections --------------------
+message("Calculating LOCF observed and modelled cumulative maximum prevalences...")
+# Observed: last known cumulative maximum carried forward at state 99
+# and between observations (interp = "start"), with exact death/Re-HTx.
+# Expected: unchanged msm population-weighted predictions using the
+# fitted transition intensities and completed covariate histories.
 prev_cummax <- prevalence_fixed(fit_cummax,
                                   times = times, timezero = 0,
                                   covariates = "population", interp = "start",
                                   subset = ids_sahl, censtime = censtime_vec,
                                   ci = "none", plot = FALSE)
+
+attr(prev_cummax, "observed_method") <- "LOCF"
 
 obs_n <- prev_cummax$Observed[, "Total"]
 exp_n <- prev_cummax$Expected[, "Total"]
@@ -269,7 +315,7 @@ assessment_dat <- assessment_dat %>%
   distinct(lopnr, years)
 assessment_list <- split(assessment_dat$years, as.character(assessment_dat$lopnr))
 
-# 11. Descriptive recency and absence, independent of Viterbi ------------
+# 11. Descriptive recency and absence ----------------------------------
 # At each t: alive, re-HTx-free, and under observation.
 # Recency percentiles: only those with at least one prior assessment.
 # Absence percentage: denominator includes everyone eligible/alive.
