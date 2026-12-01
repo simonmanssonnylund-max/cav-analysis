@@ -159,10 +159,21 @@ p_denominators <- ggplot(
     plot.margin = margin(6, 8, 6, 8)
   )
 
+# Collect the identical y-axis titles within the 2-by-2 prevalence block
+# only. This centres one shared "Prevalence (%)" label across both rows,
+# while preserving all four individual y-axis tick scales.
+# Axis-title collection requires a sufficiently recent patchwork version.
+p_prev_shared <- p_prev
+if ("axis_titles" %in% names(formals(patchwork::plot_layout))) {
+  p_prev_shared <- p_prev + patchwork::plot_layout(axis_titles = "collect_y")
+} else {
+  warning("This patchwork version does not support axis-title collection; retaining the original prevalence labels.")
+}
+
 # Preserve the relative heights of the original six panels and add
 # a compact fourth row for the two denominator series.
 p_gof <- patchwork::wrap_plots(
-  p_prev,
+  p_prev_shared,
   p_recency_grey,
   p_unassessed_grey,
   p_denominators,
