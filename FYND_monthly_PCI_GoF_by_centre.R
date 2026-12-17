@@ -8,6 +8,8 @@
 # Set options(cav.analysis.cohort = "Sahlgrenska") to use the Sahl-only fit.
 # Additional descriptive progression tables: by end of observation interval
 # and by length of interval (separate marginal groupings, not cross-products).
+# Also inspect individual observation pairs starting in FYND 2, especially
+# those longer than 2 years. Anonymous indices only in printed/saved tables.
 # Uses the identical pooled model and filtering engine from
 # FYND_monthly_PCI_Pearson_GoF.R (reviewed version 225508ae...).
 # Each subject contributes to their recorded centre only.
@@ -232,8 +234,10 @@ gof_engine <- function(sub, rate_mat, Qpos) {
   # p3 is evaluated before incorporating the observed destination grade.
   marks <- data.frame(from = integer(), to = integer(),
                       tstart = numeric(), tstop = numeric(),
-                      p3 = numeric())
+                      p3 = numeric(),
+                      start_row = integer(), end_row = integer())
   last_exam <- d$years[1L]
+  last_exam_row <- 1L
   if (nrow(d) < 2L) return(list(O = O, E = E, ll = ll, marks = marks))
   for (j in seq_len(nrow(d) - 1L)) {
     dt <- d$years[j+1L] - d$years[j]
@@ -278,8 +282,10 @@ gof_engine <- function(sub, rate_mat, Qpos) {
       cell <- paste0(r, "->", s)
       O[cell] <- O[cell] + 1
       ll <- ll + log(p[s])
-      marks[nrow(marks) + 1L, ] <- list(r, s, last_exam, d$years[j+1L], p[3])
+      marks[nrow(marks) + 1L, ] <- list(r, s, last_exam, d$years[j+1L], p[3],
+                                           last_exam_row, j+1L)
       last_exam <- d$years[j+1L]
+      last_exam_row <- j+1L
       # Update filter only AFTER scoring the observed destination.
       p <- as.numeric(seq_len(3L) == s)
       r <- s
@@ -293,12 +299,67 @@ gof_engine <- function(sub, rate_mat, Qpos) {
 environment(gof_engine) <- baseenv()
 
 
-# 3. Calculate once, using the original pooled parameter estimates ------
-# Do not condition on future grades, PCI or survival.
+# 3. Calculate once, using the selected fitted parameter estimates ------
+# Do not condition on future grades, PCI or survival beyond each pair.
+# Assign anonymous indices using the full pooled cohort, so an individual
+# has the same index in the pooled and Sahlgrenska-only diagnostics.
+# Actual lopnr values never appear in the printed or exported tables.
+pooled_ids <- sort(unique(as.character(msm_dat_final3_monthly$lopnr)))
+stopifnot(!anyNA(pooled_ids), all(names(histories) %in% pooled_ids))
+
+# Detail all consecutive conclusive pairs starting in FYND 2.
+# First recorded PCI status is obtained from the model's covariate
+# history; it is not assumed to be a complete procedural history.
+# If PCI first changes at the endpoint, that change contributes zero
+# exposure time to the just-completed interval, as in the fitted model.
+detail_state2 <- function(h, m) {
+  m <- m[m$from == 2L, , drop = FALSE]
+  a <- m$start_row
+  b <- m$end_row
+  stopifnot(all(h$state[a] == 2L),
+            all(h$state[b] == m$to),
+            all(h$years[a] == m$tstart),
+            all(h$years[b] == m$tstop))
+  pci <- as.character(h$has_had_pci) == "TRUE"
+  first_pci <- which(pci)[1L]
+  first_2 <- which(h$state == 2L)[1L]
+  # Integrate the fitted left-endpoint PCI covariate over time.
+  pci_cum <- c(0, cumsum(diff(h$years) * as.numeric(head(pci, -1L))))
+  exposure <- pci_cum[b] - pci_cum[a]
+  interval <- m$tstop - m$tstart
+  stopifnot(all(exposure >= -1e-8), all(exposure <= interval + 1e-8))
+  # Do not use any PCI information recorded after the second observation.
+  pci_first_time <- rep(NA_real_, nrow(m))
+  if (!is.na(first_pci)) {
+    known <- first_pci <= b
+    pci_first_time[known] <- h$years[first_pci]
+  }
+  timing <- ifelse(pci[a], "Before/at start",
+                   ifelse(!pci[b], "None by end",
+                          ifelse(pci_first_time == m$tstop, "At end",
+                                 ifelse(pci_first_time == m$tstart,
+                                        "At start (later row)", "During"))))
+  data.frame(
+    patient = rep(match(as.character(h$lopnr[1L]), pooled_ids), nrow(m)),
+    unit = rep(as.character(h$unit[1L]), nrow(m)),
+    era = as.character(h$tx_era[a]),
+    from = m$from, to = m$to,
+    tstart = m$tstart, tstop = m$tstop, interval_years = interval,
+    first_documented_2 = rep(h$years[first_2], nrow(m)),
+    years_since_first_2_at_start = m$tstart - h$years[first_2],
+    p3 = m$p3, observed_3 = as.integer(m$to == 3L),
+    pci_at_start = pci[a], pci_at_end = pci[b],
+    first_pci_status_year = pci_first_time, pci_timing = timing,
+    pci_exposure_years = pmax(exposure, 0),
+    row.names = NULL
+  )
+}
+
 individual <- lapply(histories, function(h) {
   sub <- list(data = h[, c("state", "years", q_names), drop = FALSE])
   z <- gof_engine(sub, rates_from_data(h), Qpos)
   list(unit = h$unit[1], O = z$O, E = z$E, ll = z$ll, marks = z$marks,
+       state2_detail = detail_state2(h, z$marks),
        n_angio = sum(h$state[-1L] %in% 1:3),
        n_death = sum(h$state == 4))
 })
@@ -546,6 +607,73 @@ write.csv(by_time, file.path(output_dir, output_name("FYND_Pearson_GoF_by_examin
 write.csv(by_length, file.path(output_dir, output_name("FYND_Pearson_GoF_by_interval_length.csv")),
           row.names = FALSE)
 
+# 7. Inspect individual intervals starting in documented FYND 2 --------
+# Include both 2->2 and 2->3 in the comparison. With the current data
+# all of the >2-year pairs happen to end in state 2.
+state2_intervals <- bind_rows(lapply(individual, function(x) x$state2_detail)) %>%
+  mutate(cohort = analysis_cohort, .before = 1) %>%
+  arrange(match(unit, centre_order), patient, tstart, tstop)
+long_state2 <- state2_intervals %>%
+  filter(interval_years > 2) %>%
+  arrange(match(unit, centre_order), desc(p3), patient, tstart)
+stopifnot(all(state2_intervals$years_since_first_2_at_start >= 0),
+          all(is.finite(state2_intervals$p3)),
+          nrow(state2_intervals) == sum(marks$from == 2L))
+
+# Reconcile the detailed tables with the existing summary (each centre).
+for (u in centre_order) {
+  x <- state2_intervals[state2_intervals$unit == u, ]
+  y <- long_state2[long_state2$unit == u, ]
+  ref <- centre_cells[centre_cells$unit == u & centre_cells$cell == "2->3", ]
+  ref_long <- by_length[by_length$unit == u & by_length$from == 2L &
+                          by_length$period == ">2-7", ]
+  stopifnot(sum(x$observed_3) == ref$observed,
+            same(sum(x$p3), ref$expected, tol = 1e-8),
+            nrow(y) == ref_long$n_pairs,
+            sum(y$observed_3) == ref_long$observed,
+            same(sum(y$p3), ref_long$expected, tol = 1e-8))
+}
+
+cat("\n", strrep("=", 76), "\n", sep = "")
+cat("INDIVIDUAL OBSERVATION PAIRS STARTING IN FYND 2 (>2 YEARS)\n")
+cat("All times in years since HTx unless stated otherwise.\n")
+cat("P(3) = fitted probability of FYND >= 3 conditional on being alive\n")
+cat("       at the next conclusive observation and the fitted covariate path.\n")
+cat("Since 2 = years since first documented FYND 2 at interval start.\n")
+cat("PCI timing refers to the first recorded TRUE covariate status,\n")
+cat("not all PCI procedures. PCI yrs = fitted exposure time within interval.\n")
+cat("Patient = anonymous pooled-cohort index, not lopnr.\n")
+fmt2 <- function(x) ifelse(is.na(x), "-", sprintf("%.2f", x))
+for (u in centre_order) {
+  z <- long_state2[long_state2$unit == u, ]
+  cat("\n", u, " | ", nrow(z), " pairs; ",
+      sum(z$observed_3), " observed / ", sprintf("%.2f", sum(z$p3)),
+      " expected progressions\n", sep = "")
+  if (!nrow(z)) next
+  display <- data.frame(
+    Patient = z$patient, Era = z$era,
+    Start = fmt2(z$tstart), End = fmt2(z$tstop),
+    Length = fmt2(z$interval_years),
+    "First 2" = fmt2(z$first_documented_2),
+    "Since 2" = fmt2(z$years_since_first_2_at_start),
+    "End state" = z$to,
+    "P(3)" = sprintf("%.1f%%", 100 * z$p3),
+    "PCI timing" = z$pci_timing,
+    "First PCI" = fmt2(z$first_pci_status_year),
+    "PCI yrs" = fmt2(z$pci_exposure_years),
+    check.names = FALSE
+  )
+  print(display, row.names = FALSE, right = TRUE)
+}
+# Retain the short intervals as a reference, rather than conditioning
+# only on having no progression in the long intervals.
+write.csv(state2_intervals,
+          file.path(output_dir, output_name("FYND_GoF_state2_intervals.csv")),
+          row.names = FALSE)
+write.csv(long_state2,
+          file.path(output_dir, output_name("FYND_GoF_state2_long_intervals.csv")),
+          row.names = FALSE)
+
 write.csv(centre_cells, file.path(output_dir, output_name("FYND_Pearson_GoF_by_centre.csv")),
           row.names = FALSE)
 write.csv(centre_summary, file.path(output_dir, output_name("FYND_Pearson_GoF_centre_summary.csv")),
@@ -553,8 +681,13 @@ write.csv(centre_summary, file.path(output_dir, output_name("FYND_Pearson_GoF_ce
 out <- list(cells = centre_cells, pooled = pooled, focus = focus_table,
             wide = wide, summary = centre_summary, pooled_statistic = T_pooled,
             by_time = by_time, by_length = by_length, cohort = analysis_cohort,
+            state2_intervals = state2_intervals, long_state2 = long_state2,
             validation = c(fitted_deviance = dev_ref, filtered_deviance = dev_filter))
 saveRDS(out, file.path(output_dir, output_name("FYND_Pearson_GoF_by_centre.rds")))
+# Keep the lookup only in the live R object, never in the exported files.
+used_indices <- sort(unique(state2_intervals$patient))
+out$state2_patient_key <- data.frame(patient = used_indices,
+                                      lopnr = pooled_ids[used_indices])
 message("Centre diagnostic saved to ", output_dir,
         ". No refitting or new p-values.")
 out
