@@ -278,6 +278,12 @@ individual <- lapply(histories, function(h) {
 })
 units <- vapply(individual, function(x) x$unit, character(1))
 groups <- split(seq_along(individual), units)
+# Clinical reporting order; retain any unexpected centres at the end.
+preferred_order <- c("Sahlgrenska", "Lund", "Stockholm")
+centre_order <- c(intersect(preferred_order, names(groups)),
+                  setdiff(names(groups), preferred_order))
+groups <- groups[centre_order]
+display_order <- c(centre_order, "Pooled")
 cells <- names(individual[[1]]$O)
 sum_vectors <- function(ix, name) {
   Reduce("+", lapply(individual[ix], function(x) x[[name]]))
@@ -358,7 +364,7 @@ focus_table <- bind_rows(centre_cells, pooled) %>%
   filter(cell %in% focus) %>%
   select(unit, cell, observed, expected, residual, O_over_E,
          expected_below_5) %>%
-  arrange(match(cell, focus), unit)
+  arrange(match(unit, display_order), match(cell, focus))
 
 # Wide observed/expected strings for a quick console comparison.
 wide <- bind_rows(centre_cells, pooled) %>%
@@ -366,12 +372,39 @@ wide <- bind_rows(centre_cells, pooled) %>%
   select(cell, unit, O_E) %>%
   pivot_wider(names_from = unit, values_from = O_E) %>%
   arrange(match(cell, cells))
-cat("\nNumber of patients, conclusive post-baseline examinations and deaths:\n")
-print(as.data.frame(centre_summary), row.names = FALSE)
-cat("\nObserved / expected, by centre (pooled model):\n")
-print(as.data.frame(wide), row.names = FALSE)
-cat("\nProgression cells: signed residuals and O/E ratios:\n")
-print(as.data.frame(focus_table), row.names = FALSE, digits = 4)
+# Print complete tables one centre at a time; keep numeric data at
+# full precision in the returned object and CSV. Console only is rounded.
+cat("\nObserved versus expected transitions (pooled fitted model)\n")
+cat("Death denotes death/re-HTx; starting state is last documented FYND.\n")
+cat("O-E = signed count discrepancy; O/E = observed-to-expected ratio.\n")
+cat("* indicates an expected count greater than zero but below 5.\n")
+for (u in display_order) {
+  tab <- if (u == "Pooled") pooled else centre_cells[centre_cells$unit == u, ]
+  tab <- tab[match(cells, tab$cell), ]
+  ss <- if (u == "Pooled") {
+    summarise(centre_summary, n_patients = sum(n_patients),
+              n_angio = sum(n_angio), n_death = sum(n_death))
+  } else centre_summary[centre_summary$unit == u, ]
+  cat("\n", strrep("=", 76), "\n", sep = "")
+  cat(u, " | N = ", ss$n_patients, " | Angiographies = ", ss$n_angio,
+      " | Death/Re-HTx = ", ss$n_death, "\n", sep = "")
+  cat(strrep("-", 76), "\n", sep = "")
+  fmt <- function(x) ifelse(is.na(x), "-", sprintf("%.2f", x))
+  display <- data.frame(
+    Transition = gsub("->", " -> ", tab$cell, fixed = TRUE),
+    Observed = as.integer(tab$observed),
+    Expected = fmt(tab$expected),
+    "O-E" = fmt(tab$residual),
+    "O/E" = fmt(tab$O_over_E),
+    "Pearson contrib." = fmt(tab$contribution),
+    Sparse = ifelse(tab$expected_below_5, "*", ""),
+    check.names = FALSE
+  )
+  print(display, row.names = FALSE, right = TRUE)
+}
+cat("\n", strrep("=", 76), "\n", sep = "")
+cat("Pooled Pearson-type statistic: ", sprintf("%.4f", T_pooled), "\n", sep = "")
+cat("Centre-specific contributions are descriptive, not separate tests.\n")
 
 write.csv(centre_cells, file.path(output_dir, "FYND_Pearson_GoF_by_centre.csv"),
           row.names = FALSE)
