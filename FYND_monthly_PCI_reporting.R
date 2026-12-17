@@ -4,9 +4,10 @@
 # Source AFTER the existing transition summaries, add_time_updates(),
 # and model fits. This replaces the old downstream reporting sections.
 # Required objects (from your current local analysis):
-#   fit_cummax_pci_tvti_monthly, msm_dat_final3_monthly, cens_time
+#   fit_cummax_pci_tvti_monthly, msm_dat_final3_monthly, cens_time, projroot
 # No refitting or changes to the existing model/data objects.
-# All outputs stay outside the public Git repository.
+# All generated files go to file.path(projroot, "Output").
+# Keep this Output directory and clinical results out of public Git.
 #
 # Model: irreversible states 1,2,3; exact absorbing death/re-HTx (4);
 # unknown living state 99; separate log_time coefficients on 1->2,2->3;
@@ -24,8 +25,12 @@ library(tidyr)
 library(ggplot2)
 library(patchwork)
 
-private_dir <- file.path(path.expand("~"), "cav_private")
-dir.create(private_dir, recursive = TRUE, showWarnings = FALSE)
+# Write all generated files to the project's Output directory.
+stopifnot(exists("projroot"), is.character(projroot),
+          length(projroot) == 1L, !is.na(projroot), nzchar(projroot))
+output_dir <- file.path(projroot, "Output")
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+stopifnot(dir.exists(output_dir))
 
 # 1. Select model and validate inputs -----------------------------------
 fit_final <- fit_cummax_pci_tvti_monthly
@@ -131,16 +136,33 @@ encode_covariates <- function(d) {
 stopifnot(same(encode_covariates(mf), mm_fit[, covlabs, drop = FALSE]))
 
 Qpos <- cbind(c(1,1,2,2,3), c(2,4,3,4,4))
-Q0 <- qmatrix.msm(fit_final, covariates = 0, ci = "none")
-Q0 <- matrix(as.numeric(Q0), 4, 4)
+
+# Always strip the special msm.est class and dimnames before numerical
+# comparisons. Use the public API to obtain both baseline and covariate
+# coefficients; no assumption about the ordering of internal Qmatrices.
+api_Q <- function(z) {
+  stopifnot(length(z) == length(covlabs))
+  z <- as.list(setNames(as.numeric(z), covlabs))
+  q <- qmatrix.msm(fit_final, covariates = z, ci = "none")
+  stopifnot(length(q) == 16L)
+  matrix(as.numeric(q), nrow = 4, ncol = 4)
+}
+zero_covs <- setNames(numeric(length(covlabs)), covlabs)
+Q0 <- api_Q(zero_covs)
 allowed <- matrix(FALSE, 4, 4)
 allowed[Qpos] <- TRUE
-stopifnot(all(Q0[allowed] > 0), all(Q0[!allowed & row(Q0) != col(Q0)] == 0))
+stopifnot(all(Q0[allowed] > 0),
+          all(Q0[!allowed & row(Q0) != col(Q0)] == 0))
+log_q0 <- log(Q0[Qpos])
+
+# In this log-linear model the log-rate difference at a unit contrast
+# versus zero is the coefficient of that contrast, including constraints.
 beta <- vapply(covlabs, function(nm) {
-  as.numeric(fit_final$Qmatrices[[nm]][Qpos])
+  z <- zero_covs
+  z[nm] <- 1
+  log(api_Q(z)[Qpos]) - log_q0
 }, numeric(nrow(Qpos)))
 stopifnot(all(is.finite(beta)))
-log_q0 <- log(Q0[Qpos])
 
 Q_from_rates <- function(rates) {
   q <- matrix(0, 4, 4)
@@ -152,15 +174,33 @@ rates_from_data <- function(d) {
   mm <- encode_covariates(d)
   exp(sweep(mm %*% t(beta), 2, log_q0, "+"))
 }
-# Cross-check the fast matrix construction against the public msm API
-# on several actual fitted profiles before using it for predictions.
-idx <- unique(round(seq(1, nrow(mf), length.out = 12)))
+
+# Validate the actual numerical rates against msm, using fitted profiles
+# including different PCI statuses and time/mortality covariates.
+idx <- unique(c(
+  round(seq(1, nrow(mf), length.out = 12)),
+  which(as.character(mf$has_had_pci) == "TRUE")[1L],
+  which(as.character(mf$post_cut) == "Before")[1L]
+))
+idx <- idx[!is.na(idx)]
 rates_check <- rates_from_data(mf[idx, , drop = FALSE])
+max_q_error <- 0
 for (j in seq_along(idx)) {
-  q_api <- qmatrix.msm(fit_final,
-    covariates = as.list(mm_fit[idx[j], covlabs]), ci = "none")
-  stopifnot(same(Q_from_rates(rates_check[j, ]), as.matrix(q_api), 1e-8))
+  q_api <- api_Q(mm_fit[idx[j], covlabs])
+  q_fast <- Q_from_rates(rates_check[j, ])
+  err <- max(abs(q_fast - q_api))
+  max_q_error <- max(max_q_error, err)
+  if (!isTRUE(all.equal(as.numeric(q_fast), as.numeric(q_api),
+                        tolerance = 1e-8))) {
+    print(q_fast)
+    print(q_api)
+    stop("Reconstructed intensity matrix differs numerically from msm: ",
+         "fitted row ", idx[j], "; maximum absolute difference = ",
+         format(err, digits = 12))
+  }
 }
+message("Intensity reconstruction validated; maximum absolute difference: ",
+        format(max_q_error, scientific = TRUE, digits = 4))
 
 # 3. HELPERS / REPRESENTATIVE COVARIATE PROFILE -------------------------
 mode1 <- function(x) names(which.max(table(x)))
@@ -661,8 +701,8 @@ p_gof <- patchwork::wrap_plots(
 print(p_gof)
 
 
-# 7. Save private outputs ------------------------------------------------
-out_png <- file.path(private_dir, "FYND_prevalence_GoF_monthly_PCI_Sahlgrenska.png")
+# 7. Save project outputs ------------------------------------------------
+out_png <- file.path(output_dir, "FYND_prevalence_GoF_monthly_PCI_Sahlgrenska.png")
 args <- list(filename = out_png, plot = p_gof, width = 10, height = 11.4,
              units = "in", dpi = 400, bg = "white")
 if (requireNamespace("ragg", quietly = TRUE)) args$device <- ragg::agg_png
@@ -673,5 +713,5 @@ saveRDS(list(prevalence = prev_monthly, times = times,
              transition_intensities = transition_intensities,
              covariate_HRs = covariate_HRs, q14_early_after = q14_early_after,
              model_fit_stats = model_fit_stats),
-        file.path(private_dir, "FYND_monthly_PCI_reporting.rds"))
+        file.path(output_dir, "FYND_monthly_PCI_reporting.rds"))
 message("Saved ", out_png)
