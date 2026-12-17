@@ -1,10 +1,13 @@
 # ======================================================================
-# CAV: CENTRE-SPECIFIC PEARSON-TYPE RESIDUAL TABLES
+# CAV: CENTRE-, TIME- AND INTERVAL-SPECIFIC PEARSON-TYPE RESIDUAL TABLES
 # ======================================================================
 # Run after fitting fit_cummax_pci_tvti_monthly, with
 # msm_dat_final3_monthly and projroot in the current R session.
 # Sourceable independently of the reporting and bootstrap scripts.
 # NO model refitting, NO bootstrapping, NO additional hypothesis tests.
+# Set options(cav.analysis.cohort = "Sahlgrenska") to use the Sahl-only fit.
+# Additional descriptive progression tables: by end of observation interval
+# and by length of interval (separate marginal groupings, not cross-products).
 # Uses the identical pooled model and filtering engine from
 # FYND_monthly_PCI_Pearson_GoF.R (reviewed version 225508ae...).
 # Each subject contributes to their recorded centre only.
@@ -32,8 +35,23 @@ dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 stopifnot(dir.exists(output_dir))
 
 # 1. Select model and validate inputs -----------------------------------
-fit_final <- fit_cummax_pci_tvti_monthly
-dat_final <- msm_dat_final3_monthly
+analysis_cohort <- getOption("cav.analysis.cohort", "Pooled")
+stopifnot(is.character(analysis_cohort), length(analysis_cohort) == 1L,
+          analysis_cohort %in% c("Pooled", "Sahlgrenska"))
+if (analysis_cohort == "Sahlgrenska") {
+  fit_final <- fit_cummax_pci_tvti_monthly_sahl
+  dat_final <- msm_dat_final3_monthly_sahl
+  stopifnot(all(as.character(dat_final$unit) == "Sahlgrenska"))
+} else {
+  fit_final <- fit_cummax_pci_tvti_monthly
+  dat_final <- msm_dat_final3_monthly
+}
+output_name <- function(filename) {
+  if (analysis_cohort == "Sahlgrenska")
+    sub("(\\.[^.]+)$", "_Sahl_only\\1", filename)
+  else filename
+}
+message("Fitted cohort: ", analysis_cohort)
 max_years <- 7
 q_names <- c("sex", "age", "tx_era", "post_cut",
              "has_had_pci", "log_time")
@@ -210,7 +228,13 @@ gof_engine <- function(sub, rate_mat, Qpos) {
   p <- c(1,0,0)
   r <- 1L
   ll <- 0
-  if (nrow(d) < 2L) return(list(O = O, E = E, ll = ll))
+  # Record every living observation pair, not just progression events.
+  # p3 is evaluated before incorporating the observed destination grade.
+  marks <- data.frame(from = integer(), to = integer(),
+                      tstart = numeric(), tstop = numeric(),
+                      p3 = numeric())
+  last_exam <- d$years[1L]
+  if (nrow(d) < 2L) return(list(O = O, E = E, ll = ll, marks = marks))
   for (j in seq_len(nrow(d) - 1L)) {
     dt <- d$years[j+1L] - d$years[j]
     stopifnot(is.finite(dt), dt >= 0)
@@ -254,6 +278,8 @@ gof_engine <- function(sub, rate_mat, Qpos) {
       cell <- paste0(r, "->", s)
       O[cell] <- O[cell] + 1
       ll <- ll + log(p[s])
+      marks[nrow(marks) + 1L, ] <- list(r, s, last_exam, d$years[j+1L], p[3])
+      last_exam <- d$years[j+1L]
       # Update filter only AFTER scoring the observed destination.
       p <- as.numeric(seq_len(3L) == s)
       r <- s
@@ -262,7 +288,7 @@ gof_engine <- function(sub, rate_mat, Qpos) {
       # No observed grade. Keep the filtered living-state distribution.
     }
   }
-  list(O = O, E = E, ll = ll)
+  list(O = O, E = E, ll = ll, marks = marks)
 }
 environment(gof_engine) <- baseenv()
 
@@ -272,7 +298,7 @@ environment(gof_engine) <- baseenv()
 individual <- lapply(histories, function(h) {
   sub <- list(data = h[, c("state", "years", q_names), drop = FALSE])
   z <- gof_engine(sub, rates_from_data(h), Qpos)
-  list(unit = h$unit[1], O = z$O, E = z$E, ll = z$ll,
+  list(unit = h$unit[1], O = z$O, E = z$E, ll = z$ll, marks = z$marks,
        n_angio = sum(h$state[-1L] %in% 1:3),
        n_death = sum(h$state == 4))
 })
@@ -283,7 +309,7 @@ preferred_order <- c("Sahlgrenska", "Lund", "Stockholm")
 centre_order <- c(intersect(preferred_order, names(groups)),
                   setdiff(names(groups), preferred_order))
 groups <- groups[centre_order]
-display_order <- c(centre_order, "Pooled")
+display_order <- if (analysis_cohort == "Sahlgrenska") centre_order else c(centre_order, "Pooled")
 cells <- names(individual[[1]]$O)
 sum_vectors <- function(ix, name) {
   Reduce("+", lapply(individual[ix], function(x) x[[name]]))
@@ -328,8 +354,8 @@ message("Original -2 log likelihood: ", format(dev_ref, digits = 12))
 message("Filtered -2 log likelihood: ", format(dev_filter, digits = 12))
 stopifnot(abs(dev_filter - dev_ref) < 1e-5)
 T_pooled <- sum(pooled$contribution, na.rm = TRUE)
-message("Pooled Pearson-type statistic: ", format(T_pooled, digits = 12))
-saved_file <- file.path(output_dir, "FYND_Pearson_GoF_cells.csv")
+message("Overall Pearson-type statistic (", analysis_cohort, "): ", format(T_pooled, digits = 12))
+saved_file <- file.path(output_dir, output_name("FYND_Pearson_GoF_cells.csv"))
 if (file.exists(saved_file)) {
   old <- read.csv(saved_file, stringsAsFactors = FALSE)
   if (all(c("cell", "observed", "expected") %in% names(old)) &&
@@ -374,7 +400,7 @@ wide <- bind_rows(centre_cells, pooled) %>%
   arrange(match(cell, cells))
 # Print complete tables one centre at a time; keep numeric data at
 # full precision in the returned object and CSV. Console only is rounded.
-cat("\nObserved versus expected transitions (pooled fitted model)\n")
+cat("\nObserved versus expected transitions (", analysis_cohort, " fitted model)\n", sep = "")
 cat("Death denotes death/re-HTx; starting state is last documented FYND.\n")
 cat("O-E = signed count discrepancy; O/E = observed-to-expected ratio.\n")
 cat("* indicates an expected count greater than zero but below 5.\n")
@@ -403,17 +429,132 @@ for (u in display_order) {
   print(display, row.names = FALSE, right = TRUE)
 }
 cat("\n", strrep("=", 76), "\n", sep = "")
-cat("Pooled Pearson-type statistic: ", sprintf("%.4f", T_pooled), "\n", sep = "")
+cat("Overall Pearson-type statistic: ", sprintf("%.4f", T_pooled), "\n", sep = "")
 cat("Centre-specific contributions are descriptive, not separate tests.\n")
 
-write.csv(centre_cells, file.path(output_dir, "FYND_Pearson_GoF_by_centre.csv"),
+# 6. Progression to FYND >= 3 by examination time and interval length ---
+# Use the same filter probabilities as the omnibus calibration test.
+# For each conclusive pair starting in r=1 or 2, the expected
+# contribution to r->3 is P(X(tstop)=3 | history, alive, examined).
+# Include pairs that did NOT progress: all such pairs belong in E.
+# The bins below are descriptive; no new tests or bootstrap p-values.
+marks <- bind_rows(lapply(individual, function(x) {
+  m <- x$marks
+  m$unit <- rep(x$unit, nrow(m))
+  m
+}))
+stopifnot(nrow(marks) == sum(centre_summary$n_angio),
+          all(marks$tstop >= marks$tstart),
+          all(marks$tstart >= 0),
+          all(marks$tstop <= max_years + 1e-8),
+          all(marks$from <= marks$to),
+          all(is.finite(marks$p3)),
+          all(marks$p3 >= 0 & marks$p3 <= 1 + 1e-8))
+
+# Keep the time of detection distinct from the (unknown) progression
+# time. Exact cutpoints belong to the interval on their left.
+# Include zero-length same-grade pairs in the first interval if present.
+progression_marks <- marks %>%
+  filter(from %in% 1:2) %>%
+  mutate(
+    end_period = cut(pmin(tstop, max_years),
+                     breaks = c(0, 1, 2, 4, 7),
+                     labels = c("0-1", ">1-2", ">2-4", ">4-7"),
+                     right = TRUE, include.lowest = TRUE),
+    interval_period = cut(pmin(tstop - tstart, max_years),
+                          breaks = c(0, 0.5, 1, 2, 7),
+                          labels = c("0-0.5", ">0.5-1", ">1-2", ">2-7"),
+                          right = TRUE, include.lowest = TRUE)
+  )
+stopifnot(!anyNA(progression_marks$end_period),
+          !anyNA(progression_marks$interval_period))
+
+# All centres and all bands, including bands without eligible pairs.
+# A zero-pair band is not evidence that the underlying rate is zero.
+make_progression_table <- function(band_col, grouping) {
+  levels_band <- levels(progression_marks[[band_col]])
+  bind_rows(lapply(display_order, function(u) {
+    m <- if (u == "Pooled") progression_marks else
+      progression_marks[progression_marks$unit == u, , drop = FALSE]
+    bind_rows(lapply(levels_band, function(b) {
+      bind_rows(lapply(1:2, function(r) {
+        z <- m[m[[band_col]] == b & m$from == r, , drop = FALSE]
+        O <- sum(z$to == 3)
+        E <- sum(z$p3)
+        data.frame(cohort = analysis_cohort, unit = u, grouping = grouping,
+                   period = b, from = r, transition = paste0(r, "->3"),
+                   n_pairs = nrow(z), observed = O, expected = E,
+                   residual = O - E,
+                   O_over_E = if (E > 0) O / E else NA_real_)
+      }))
+    }))
+  }))
+}
+by_time <- make_progression_table("end_period", "Examination time")
+by_length <- make_progression_table("interval_period", "Interval length")
+
+# Validate that each grouping recovers the original 1->3, 2->3 cells.
+# Also verify the number of eligible pairs using ALL living cells from r.
+for (tab in list(by_time, by_length)) {
+  for (u in display_order) {
+    ref <- if (u == "Pooled") pooled else centre_cells[centre_cells$unit == u, ]
+    for (r in 1:2) {
+      z <- tab[tab$unit == u & tab$from == r, ]
+      dest <- ref[ref$cell == paste0(r, "->3"), ]
+      live <- ref[grepl(paste0("^", r, "->[123]$"), ref$cell), ]
+      stopifnot(nrow(dest) == 1L, sum(z$observed) == dest$observed,
+                same(sum(z$expected), dest$expected, tol = 1e-8),
+                sum(z$n_pairs) == sum(live$observed))
+    }
+  }
+}
+
+# Compact tables: one row per time band, both transitions side by side.
+# Print counts of eligible pairs alongside O/E and signed residuals.
+# For the non-Sahl centres, later examination-time bins have no
+# observations by design. Use "-" for O/E and residual when n_pairs=0.
+display_progression <- function(tab, title) {
+  cat("\n", strrep("=", 76), "\n", title, "\n", sep = "")
+  for (u in display_order) {
+    z <- tab[tab$unit == u, ]
+    a <- z[z$from == 1L, ]
+    b <- z[z$from == 2L, ]
+    stopifnot(identical(a$period, b$period))
+    oe <- function(d) ifelse(d$n_pairs == 0L, "-",
+                            sprintf("%d / %.2f", d$observed, d$expected))
+    resid <- function(d) ifelse(d$n_pairs == 0L, "-", sprintf("%+.2f", d$residual))
+    display <- data.frame(
+      Period = a$period,
+      "1->3 pairs" = a$n_pairs,
+      "1->3 O/E" = oe(a),
+      "1->3 O-E" = resid(a),
+      "2->3 pairs" = b$n_pairs,
+      "2->3 O/E" = oe(b),
+      "2->3 O-E" = resid(b), check.names = FALSE
+    )
+    cat("\n", u, "\n", sep = "")
+    print(display, row.names = FALSE, right = TRUE)
+  }
+}
+cat("\nProgression tables: O/E shows observed / expected COUNTS, not a ratio.\n")
+cat("Pairs = consecutive conclusive observations starting in the indicated state.\n")
+cat("Examination time = time of second observation, not true progression time.\n")
+display_progression(by_time, "PROGRESSION TO FYND >= 3 BY EXAMINATION TIME (years)")
+display_progression(by_length, "PROGRESSION TO FYND >= 3 BY OBSERVATION-INTERVAL LENGTH (years)")
+write.csv(by_time, file.path(output_dir, output_name("FYND_Pearson_GoF_by_examination_time.csv")),
           row.names = FALSE)
-write.csv(centre_summary, file.path(output_dir, "FYND_Pearson_GoF_centre_summary.csv"),
+write.csv(by_length, file.path(output_dir, output_name("FYND_Pearson_GoF_by_interval_length.csv")),
+          row.names = FALSE)
+
+write.csv(centre_cells, file.path(output_dir, output_name("FYND_Pearson_GoF_by_centre.csv")),
+          row.names = FALSE)
+write.csv(centre_summary, file.path(output_dir, output_name("FYND_Pearson_GoF_centre_summary.csv")),
           row.names = FALSE)
 out <- list(cells = centre_cells, pooled = pooled, focus = focus_table,
             wide = wide, summary = centre_summary, pooled_statistic = T_pooled,
+            by_time = by_time, by_length = by_length, cohort = analysis_cohort,
             validation = c(fitted_deviance = dev_ref, filtered_deviance = dev_filter))
-saveRDS(out, file.path(output_dir, "FYND_Pearson_GoF_by_centre.rds"))
+saveRDS(out, file.path(output_dir, output_name("FYND_Pearson_GoF_by_centre.rds")))
 message("Centre diagnostic saved to ", output_dir,
         ". No refitting or new p-values.")
 out
