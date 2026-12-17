@@ -270,7 +270,7 @@ gof_engine <- function(sub, rate_mat, Qpos) {
   # counting-process increments, stratified by last observed grade.
   cells <- c("1->1","1->2","1->3","2->2","2->3","3->3",
              "1->Death","2->Death","3->Death")
-  O <- E <- setNames(numeric(length(cells)), cells)
+  O <- E <- stats::setNames(numeric(length(cells)), cells)
   d <- sub$data
   p <- c(1,0,0)
   r <- 1L
