@@ -349,7 +349,7 @@ detail_state2 <- function(h, m) {
     years_since_first_2_at_start = m$tstart - h$years[first_2],
     p3 = m$p3, observed_3 = as.integer(m$to == 3L),
     pci_at_start = pci[a], pci_at_end = pci[b],
-    first_pci_status_year = pci_first_time, pci_timing = timing,
+    first_pci_status_year = pci_first_time, pci_timing = as.character(timing),
     pci_exposure_years = pmax(exposure, 0),
     row.names = NULL
   )
