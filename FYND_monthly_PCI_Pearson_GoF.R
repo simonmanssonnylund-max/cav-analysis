@@ -46,8 +46,26 @@ dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 stopifnot(dir.exists(output_dir))
 
 # 1. Select model and validate inputs -----------------------------------
-fit_final <- fit_cummax_pci_tvti_monthly
-dat_final <- msm_dat_final3_monthly
+# Default remains the pooled model; select the separately fitted Sahl
+# model using options(cav.analysis.cohort = "Sahlgrenska").
+analysis_cohort <- getOption("cav.analysis.cohort", "Pooled")
+stopifnot(is.character(analysis_cohort), length(analysis_cohort) == 1L,
+          analysis_cohort %in% c("Pooled", "Sahlgrenska"))
+if (analysis_cohort == "Sahlgrenska") {
+  fit_final <- fit_cummax_pci_tvti_monthly_sahl
+  dat_final <- msm_dat_final3_monthly_sahl
+  stopifnot(all(as.character(dat_final$unit) == "Sahlgrenska"))
+} else {
+  fit_final <- fit_cummax_pci_tvti_monthly
+  dat_final <- msm_dat_final3_monthly
+}
+# Preserve pooled outputs; append a suffix for the centre-only refit.
+output_name <- function(filename) {
+  if (analysis_cohort == "Sahlgrenska")
+    sub("(\\.[^.]+)$", "_Sahl_only\\1", filename)
+  else filename
+}
+message("Fitted cohort: ", analysis_cohort)
 max_years <- 7
 q_names <- c("sex", "age", "tx_era", "post_cut",
              "has_had_pci", "log_time")
@@ -437,7 +455,7 @@ cfg$R_obs <- obs$R
 cfg$E_obs <- obs$E
 cfg$keep <- keep
 # Only aggregate cells are exported, not patient histories.
-write.csv(cells, file.path(output_dir, "FYND_Pearson_GoF_cells.csv"),
+write.csv(cells, file.path(output_dir, output_name("FYND_Pearson_GoF_cells.csv")),
           row.names = FALSE)
 
 # 5. Centred patient-level pairs bootstrap, refitting each replicate -----
@@ -507,7 +525,7 @@ run_jobs <- function(jobs, cfg, workers, output_dir) {
   finished <- logical(total)
   n_done <- n_ok <- 0L
   start <- proc.time()[["elapsed"]]
-  checkpoint <- file.path(output_dir, "FYND_Pearson_GoF_bootstrap.csv")
+  checkpoint <- file.path(output_dir, output_name("FYND_Pearson_GoF_bootstrap.csv"))
 
   # Keep old completed runs separate from the new checkpoint.
   if (file.exists(checkpoint)) {
@@ -627,6 +645,7 @@ result <- data.frame(
   p_upper_including_failures = p_upper,
   B_requested = B, B_successful = n_ok, B_failed = n_fail,
   n_patients = Nsub, n_workers = workers, seed = seed,
+  cohort = analysis_cohort,
   method = "Pearson-type mark/death residuals; centred stratified patient bootstrap"
 )
 print(result, row.names = FALSE)
@@ -634,7 +653,7 @@ if (n_fail > 0L) {
   warning("Bootstrap failures: no unconditional p-value reported. ",
           "Inspect the bounds and failure codes before interpretation.")
 }
-write.csv(result, file.path(output_dir, "FYND_Pearson_GoF_result.csv"),
+write.csv(result, file.path(output_dir, output_name("FYND_Pearson_GoF_result.csv")),
           row.names = FALSE)
 out <- list(test = result, cells = cells, bootstrap = boot,
             validation = c(fitted_deviance = dev_ref,
@@ -645,6 +664,6 @@ out <- list(test = result, cells = cells, bootstrap = boot,
               "no joint PCI or angiography process model;",
               "centred pairs bootstrap, asymptotic rather than exact."
             ))
-saveRDS(out, file.path(output_dir, "FYND_Pearson_GoF.rds"))
+saveRDS(out, file.path(output_dir, output_name("FYND_Pearson_GoF.rds")))
 out
 })
