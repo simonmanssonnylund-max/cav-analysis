@@ -6,6 +6,7 @@
 # Required objects (from your current local analysis):
 #   fit_cummax_pci_tvti_monthly, msm_dat_final3_monthly, cens_time, projroot
 # No refitting or changes to the existing model/data objects.
+# For a Sahlgrenska-only refit, set options(cav.analysis.cohort = "Sahlgrenska").
 # All generated files go to file.path(projroot, "Output").
 # Keep this Output directory and clinical results out of public Git.
 #
@@ -33,8 +34,26 @@ dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 stopifnot(dir.exists(output_dir))
 
 # 1. Select model and validate inputs -----------------------------------
-fit_final <- fit_cummax_pci_tvti_monthly
-dat_final <- msm_dat_final3_monthly
+# Default remains the pooled model; select the separately fitted Sahl
+# model using options(cav.analysis.cohort = "Sahlgrenska").
+analysis_cohort <- getOption("cav.analysis.cohort", "Pooled")
+stopifnot(is.character(analysis_cohort), length(analysis_cohort) == 1L,
+          analysis_cohort %in% c("Pooled", "Sahlgrenska"))
+if (analysis_cohort == "Sahlgrenska") {
+  fit_final <- fit_cummax_pci_tvti_monthly_sahl
+  dat_final <- msm_dat_final3_monthly_sahl
+  stopifnot(all(as.character(dat_final$unit) == "Sahlgrenska"))
+} else {
+  fit_final <- fit_cummax_pci_tvti_monthly
+  dat_final <- msm_dat_final3_monthly
+}
+# Preserve pooled outputs; append a suffix for the centre-only refit.
+output_name <- function(filename) {
+  if (analysis_cohort == "Sahlgrenska")
+    sub("(\\.[^.]+)$", "_Sahl_only\\1", filename)
+  else filename
+}
+message("Fitted cohort: ", analysis_cohort)
 max_years <- 7
 q_names <- c("sex", "age", "tx_era", "post_cut",
              "has_had_pci", "log_time")
@@ -292,6 +311,7 @@ print(covariate_HRs, n = Inf)
 # log_time HR is per one-unit increase in log(1+t), not per year.
 # The PCI HR is an association conditional on other fitted covariates.
 model_fit_stats <- data.frame(model = "Monthly log-time + PCI",
+                             cohort = analysis_cohort,
                              n_parameters = length(fit_final$paramdata$optpars),
                              minus2loglik = fit_final$minus2loglik,
                              AIC = AIC(fit_final))
@@ -702,7 +722,7 @@ print(p_gof)
 
 
 # 7. Save project outputs ------------------------------------------------
-out_png <- file.path(output_dir, "FYND_prevalence_GoF_monthly_PCI_Sahlgrenska.png")
+out_png <- file.path(output_dir, output_name("FYND_prevalence_GoF_monthly_PCI_Sahlgrenska.png"))
 args <- list(filename = out_png, plot = p_gof, width = 10, height = 11.4,
              units = "in", dpi = 400, bg = "white")
 if (requireNamespace("ragg", quietly = TRUE)) args$device <- ragg::agg_png
@@ -713,5 +733,5 @@ saveRDS(list(prevalence = prev_monthly, times = times,
              transition_intensities = transition_intensities,
              covariate_HRs = covariate_HRs, q14_early_after = q14_early_after,
              model_fit_stats = model_fit_stats),
-        file.path(output_dir, "FYND_monthly_PCI_reporting.rds"))
+        file.path(output_dir, output_name("FYND_monthly_PCI_reporting.rds")))
 message("Saved ", out_png)
