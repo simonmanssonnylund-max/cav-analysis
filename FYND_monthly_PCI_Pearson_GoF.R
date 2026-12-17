@@ -28,6 +28,8 @@
 # Optional settings BEFORE sourcing:
 # options(cav.gof.B = 499L, cav.gof.cores = 4L, cav.gof.seed = 271828L)
 # Default: 199 replicates, up to 4 PSOCK workers; use 999 for final work.
+# Progress: first completion, then every 10 completions, and the final one.
+# Set options(cav.gof.progress_every = 1L) for every replicate.
 # All data / outputs remain on clinical server.
 # ======================================================================
 
@@ -494,34 +496,112 @@ gof_worker <- function(job, cfg) {
 environment(gof_worker) <- baseenv()
 
 # PSOCK works on the server without relying on fork support in RStudio.
-# Store cfg once per worker; send only resample indices in each batch.
-# Each worker loads msm locally, and refits are independent.
+# Dynamic load balancing with completion-driven progress on the MAIN R
+# process. This follows the sendCall/recvOneResult pattern documented in
+# the parallel package vignette (R 4.5). No new packages are required.
 run_jobs <- function(jobs, cfg, workers, output_dir) {
-  if (workers > 1L) {
+  total <- length(jobs)
+  every <- as.integer(getOption("cav.gof.progress_every", 10L))
+  stopifnot(length(every) == 1L, !is.na(every), every >= 1L)
+  out <- vector("list", total)
+  finished <- logical(total)
+  n_done <- n_ok <- 0L
+  start <- proc.time()[["elapsed"]]
+  checkpoint <- file.path(output_dir, "FYND_Pearson_GoF_bootstrap.csv")
+
+  # Keep old completed runs separate from the new checkpoint.
+  if (file.exists(checkpoint)) {
+    backup <- paste0(checkpoint, ".previous")
+    if (!file.copy(checkpoint, backup, overwrite = TRUE))
+      stop("Could not back up previous bootstrap results.")
+    if (!file.remove(checkpoint))
+      stop("Could not clear previous bootstrap checkpoint.")
+  }
+
+  # Save a checkpoint and report every N completions, plus first/last.
+  # Replicates can finish out of order; always retain their original IDs.
+  record <- function(value, index) {
+    stopifnot(is.list(value), !is.null(value$replicate),
+              identical(as.integer(value$replicate), as.integer(index)),
+              !finished[index])
+    out[[index]] <<- value
+    finished[index] <<- TRUE
+    n_done <<- n_done + 1L
+    n_ok <<- n_ok + as.integer(is.finite(value$statistic))
+    if (n_done == 1L || n_done %% every == 0L || n_done == total) {
+      sofar <- do.call(rbind, lapply(out[finished], as.data.frame))
+      utils::write.csv(sofar, checkpoint, row.names = FALSE)
+      elapsed <- proc.time()[["elapsed"]] - start
+      message(sprintf(
+        "Bootstrap %d/%d (%.1f%%); successful = %d; failed = %d; elapsed = %.1f min",
+        n_done, total, 100 * n_done / total, n_ok, n_done - n_ok,
+        elapsed / 60
+      ))
+      flush.console()
+    }
+  }
+
+  if (workers == 1L) {
+    message("Running sequentially.")
+    for (j in seq_len(total)) record(gof_worker(jobs[[j]], cfg), j)
+  } else {
+    # Restrict BLAS threads BEFORE the workers start. Restore the main
+    # process's original environment variables when this function exits.
+    thread_vars <- c("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS",
+                     "MKL_NUM_THREADS", "BLIS_NUM_THREADS")
+    old_threads <- Sys.getenv(thread_vars, unset = NA_character_)
+    on.exit({
+      for (nm in thread_vars) {
+        if (is.na(old_threads[[nm]])) Sys.unsetenv(nm)
+        else do.call(Sys.setenv, setNames(list(old_threads[[nm]]), nm))
+      }
+    }, add = TRUE)
+    do.call(Sys.setenv, setNames(as.list(rep("1", length(thread_vars))),
+                                thread_vars))
+
+    message("Starting ", workers, " PSOCK workers (one BLAS thread each)...")
+    flush.console()
     cl <- parallel::makeCluster(workers)
-    on.exit(parallel::stopCluster(cl), add = TRUE)
+    on.exit(try(parallel::stopCluster(cl), silent = TRUE), add = TRUE)
     parallel::clusterEvalQ(cl, { library(msm); NULL })
     parallel::clusterExport(cl, c("cfg", "gof_worker"), envir = environment())
-  }
-  # Checkpoint after each batch, without storing resampled patient IDs.
-  batch_size <- max(5L, workers * 2L)
-  batches <- split(seq_along(jobs), ceiling(seq_along(jobs) / batch_size))
-  out <- vector("list", length(jobs))
-  for (ii in batches) {
-    val <- if (workers == 1L) {
-      lapply(jobs[ii], gof_worker, cfg = cfg)
-    } else {
-      runner <- function(job) gof_worker(job, cfg)
-      environment(runner) <- .GlobalEnv
-      parallel::parLapplyLB(cl, jobs[ii], runner)
+    runner <- function(job) gof_worker(job, cfg)
+    environment(runner) <- .GlobalEnv
+
+    # These are internal functions of parallel, but their use for dynamic
+    # scheduling is illustrated in its official vignette. Check that they
+    # exist rather than silently reverting to blocking batches.
+    ns <- asNamespace("parallel")
+    send_call <- get("sendCall", envir = ns, inherits = FALSE)
+    recv_one <- get("recvOneResult", envir = ns, inherits = FALSE)
+    submit <- function(node, index) {
+      send_call(cl[[node]], runner, list(jobs[[index]]), tag = index)
     }
-    out[ii] <- val
-    sofar <- do.call(rbind, lapply(out[seq_len(max(ii))], as.data.frame))
-    write.csv(sofar, file.path(output_dir, "FYND_Pearson_GoF_bootstrap.csv"),
-              row.names = FALSE)
-    message("Bootstrap ", max(ii), "/", length(jobs),
-            "; successful = ", sum(is.finite(sofar$statistic)))
+
+    initial <- min(workers, total)
+    for (j in seq_len(initial)) submit(j, j)
+    next_index <- initial + 1L
+    message("Workers initialised; first ", initial, " replicates dispatched.")
+    flush.console()
+
+    for (i in seq_len(total)) {
+      d <- recv_one(cl)
+      index <- as.integer(d$tag)
+      stopifnot(length(index) == 1L, !is.na(index),
+                index >= 1L, index <= total, !finished[index])
+      if (inherits(d$value, "try-error")) {
+        stop("Unexpected worker-level error at replicate ", index,
+             ". Completed checkpoints remain in Output.")
+      }
+      # Refill the freed worker immediately, before writing progress.
+      if (next_index <= total) {
+        submit(d$node, next_index)
+        next_index <- next_index + 1L
+      }
+      record(d$value, index)
+    }
   }
+  stopifnot(all(finished))
   do.call(rbind, lapply(out, as.data.frame))
 }
 
